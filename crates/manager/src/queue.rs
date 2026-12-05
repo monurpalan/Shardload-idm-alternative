@@ -591,20 +591,28 @@ mod tests {
     /// A download, queued and held as it starts. Its manager and id, the notice that it is
     /// held, and the go-ahead.
     async fn held_start(name: &str) -> (Manager, TaskId, Arc<Notify>, Arc<Notify>) {
-        let (m, id, url) = queued(name).await;
         let reached = Arc::new(Notify::new());
         let go = Arc::new(Notify::new());
-        lock(&HELD).push((url, Arc::clone(&reached), Arc::clone(&go)));
+        let (m, id, _) = queued_with(name, "", async |_, _, url| {
+            lock(&HELD).push((url.to_owned(), Arc::clone(&reached), Arc::clone(&go)));
+        })
+        .await;
         (m, id, reached, go)
     }
 
     /// A slow download, queued but not started: its manager, id and URL.
     async fn queued(name: &str) -> (Manager, TaskId, String) {
-        queued_with(name, "").await
+        queued_with(name, "", async |_, _, _| {}).await
     }
 
-    /// [`queued`], with `more` added to the test server's query.
-    async fn queued_with(name: &str, more: &str) -> (Manager, TaskId, String) {
+    /// [`queued`], with `more` added to the test server's query, and `prepare` done before
+    /// the download is queued: the manager looks at its queue every second, so a download
+    /// queued before the test is ready for it may already have run.
+    async fn queued_with(
+        name: &str,
+        more: &str,
+        prepare: impl AsyncFnOnce(&Manager, TaskId, &str),
+    ) -> (Manager, TaskId, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -644,6 +652,7 @@ mod tests {
             })
             .await
             .expect("add");
+        prepare(&m, task.id, &url).await;
         m.inner
             .db
             .set_status(task.id, Status::Queued, None)
@@ -654,7 +663,7 @@ mod tests {
 
     /// Leaves an entry in the running downloads as a download that panicked would: its task
     /// over, not cancelled, never taken out.
-    async fn leak_entry(m: &Manager, id: TaskId) {
+    async fn leak_entry(m: &Manager, id: TaskId, _url: &str) {
         let handle = tokio::spawn(async {});
         while !handle.is_finished() {
             tokio::task::yield_now().await;
@@ -690,8 +699,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_download_whose_run_was_lost_starts_again() {
-        let (m, id, _) = queued("leaked-start").await;
-        leak_entry(&m, id).await;
+        let (m, id, _) = queued_with("leaked-start", "", leak_entry).await;
         m.inner.fill().await.expect("fill");
         wait_started(&m, id).await;
         m.close().await;
@@ -699,15 +707,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_download_whose_run_was_lost_can_be_paused_and_removed() {
-        let (m, id, _) = queued("leaked-stop").await;
-        leak_entry(&m, id).await;
+        let (m, id, _) = queued_with("leaked-stop", "", leak_entry).await;
         tokio::time::timeout(Duration::from_secs(10), m.pause(id))
             .await
             .expect("the pause hangs")
             .expect("pause");
         assert_eq!(m.get(id).await.expect("get").status, Status::Paused);
         assert!(!lock(&m.inner.running).contains_key(&id));
-        leak_entry(&m, id).await;
+        leak_entry(&m, id, "").await;
         tokio::time::timeout(Duration::from_secs(10), m.remove(id, true))
             .await
             .expect("the removal hangs")
@@ -799,12 +806,14 @@ mod tests {
     /// download is queued again with the saved login and before its first run is gone.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_retry_with_the_saved_login_runs_once() {
-        let (m, id, url) = queued_with("login-once", "&auth=ali:s3cret").await;
-        let site = site_of(&url).expect("site");
-        m.save_login(&site, "ali", "s3cret").await.expect("save");
         let reached = Arc::new(Notify::new());
         let go = Arc::new(Notify::new());
-        lock(&HELD).push((format!("end {url}"), Arc::clone(&reached), Arc::clone(&go)));
+        let (m, id, _) = queued_with("login-once", "&auth=ali:s3cret", async |m, _, url| {
+            let site = site_of(url).expect("site");
+            m.save_login(&site, "ali", "s3cret").await.expect("save");
+            lock(&HELD).push((format!("end {url}"), Arc::clone(&reached), Arc::clone(&go)));
+        })
+        .await;
         within("the first fill", m.inner.fill())
             .await
             .expect("fill");
