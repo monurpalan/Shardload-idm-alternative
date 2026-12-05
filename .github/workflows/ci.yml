@@ -94,6 +94,8 @@ jobs:
 
   linux:
     runs-on: ubuntu-24.04
+    # A test that hangs fails the job within the hour instead of holding it for six.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain from rust-toolchain.toml
@@ -214,6 +216,7 @@ jobs:
   # read, not a gate: no threshold.
   coverage:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain from rust-toolchain.toml, with the LLVM tools

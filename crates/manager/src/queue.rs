@@ -805,19 +805,36 @@ mod tests {
         let reached = Arc::new(Notify::new());
         let go = Arc::new(Notify::new());
         lock(&HELD).push((format!("end {url}"), Arc::clone(&reached), Arc::clone(&go)));
-        m.inner.fill().await.expect("fill");
-        reached.notified().await;
+        within("the first fill", m.inner.fill())
+            .await
+            .expect("fill");
+        if tokio::time::timeout(Duration::from_secs(20), reached.notified())
+            .await
+            .is_err()
+        {
+            let task = m.get(id).await.expect("get");
+            panic!(
+                "the first run never ended: {:?} {:?}",
+                task.status, task.error
+            );
+        }
         assert_eq!(m.get(id).await.expect("get").status, Status::Queued);
-        m.inner.fill().await.expect("fill");
+        within("the second fill", m.inner.fill())
+            .await
+            .expect("fill");
         go.notify_one();
         wait_started(&m, id).await;
-        tokio::time::timeout(Duration::from_secs(10), m.pause(id))
-            .await
-            .expect("the pause hangs")
-            .expect("pause");
+        within("the pause", m.pause(id)).await.expect("pause");
         assert_eq!(m.get(id).await.expect("get").status, Status::Paused);
         assert!(!lock(&m.inner.running).contains_key(&id));
-        m.close().await;
+        within("closing", m.close()).await;
+    }
+
+    /// `step`, failing the test when it takes longer than 10 s instead of hanging it.
+    async fn within<T>(what: &str, step: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), step)
+            .await
+            .unwrap_or_else(|_| panic!("{what} hangs"))
     }
 
     #[tokio::test(flavor = "multi_thread")]
