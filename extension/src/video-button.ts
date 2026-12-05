@@ -1,4 +1,4 @@
-// A "Download" button by videos, like IDM's: it appears just outside the top right corner of
+// A download button by videos, like IDM's (an icon, half see-through until pointed at): it appears just outside the top right corner of
 // the video the pointer is over (see place.ts), so it never covers the picture. Clicking it
 // lists the qualities the video offers right there on the page (at once on YouTube and TikTok,
 // from what the site gave its player: page-data.ts; else as the app reads them with yt-dlp);
@@ -13,7 +13,7 @@ import { placeButton } from './place.ts';
 /** Videos smaller than this are previews, avatars or ads. */
 const MIN_WIDTH = 200;
 const MIN_HEIGHT = 120;
-const LABEL = '⬇ Download';
+const TITLE = 'Download with Shardload';
 
 let host: HTMLElement | null = null;
 let button: HTMLButtonElement | null = null;
@@ -34,18 +34,24 @@ const STYLE = `
 		cursor: pointer;
 	}
 	.main {
-		display: block;
-		min-height: 24px;
-		padding: 0 10px;
-		border-radius: 4px;
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border-radius: 6px;
 		background: #2563eb;
 		color: #f3f1ec;
 		box-shadow: 0 2px 10px color-mix(in srgb, #16181d 35%, transparent);
-		opacity: 0.92;
-		white-space: nowrap;
+		/* Half see-through over the page until it is pointed at, open or busy. */
+		opacity: 0.55;
+		transition: opacity 0.12s;
+		font-size: 14px;
+		line-height: 1;
 	}
-	.main:hover { opacity: 1; }
-	.main[disabled] { cursor: default; opacity: 1; }
+	.main:hover, .main:focus-visible, .main[aria-expanded='true'], .main[disabled] { opacity: 1; }
+	.main[disabled] { cursor: default; }
+	.main svg { width: 16px; height: 16px; display: block; }
 	.menu {
 		position: absolute;
 		top: calc(100% + 2px);
@@ -74,6 +80,35 @@ const STYLE = `
 	.note { padding: 6px 10px; color: #b9b6ae; font-weight: 400; white-space: nowrap; }
 `;
 
+const SVG = 'http://www.w3.org/2000/svg';
+
+/** The download icon: an arrow onto a line. Built as elements, as the rest is. */
+function icon(): SVGSVGElement {
+	const svg = document.createElementNS(SVG, 'svg');
+	svg.setAttribute('viewBox', '0 0 24 24');
+	svg.setAttribute('fill', 'none');
+	svg.setAttribute('stroke', 'currentColor');
+	svg.setAttribute('stroke-width', '2.4');
+	svg.setAttribute('stroke-linecap', 'round');
+	svg.setAttribute('stroke-linejoin', 'round');
+	svg.setAttribute('aria-hidden', 'true');
+	const path = document.createElementNS(SVG, 'path');
+	path.setAttribute('d', 'M12 4v11m-5-5 5 5 5-5M5 20h14');
+	svg.append(path);
+	return svg;
+}
+
+/** What the button shows: the icon, or a mark while a video is sent and after. */
+function show(state: 'idle' | 'sending' | 'sent' | 'failed', why?: string) {
+	if (!button) return;
+	if (state === 'idle') button.replaceChildren(icon());
+	else button.textContent = state === 'sending' ? '…' : state === 'sent' ? '✓' : '✕';
+	const title =
+		state === 'idle' ? TITLE : state === 'sending' ? 'Sending…' : state === 'sent' ? 'Sent to Shardload' : why || 'Not available';
+	button.title = title;
+	button.setAttribute('aria-label', title);
+}
+
 function build() {
 	host = document.createElement('shardload-video-button');
 	host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; display: none;';
@@ -83,8 +118,7 @@ function build() {
 	button = document.createElement('button');
 	button.type = 'button';
 	button.className = 'main';
-	button.title = 'Download with Shardload';
-	button.textContent = LABEL;
+	show('idle');
 	menu = document.createElement('div');
 	menu.className = 'menu';
 	menu.setAttribute('role', 'menu');
@@ -113,7 +147,7 @@ function place(video: HTMLVideoElement) {
 	const b = button?.getBoundingClientRect();
 	const p = placeButton(
 		r,
-		{ width: b?.width || 100, height: b?.height || 24 },
+		{ width: b?.width || 28, height: b?.height || 28 },
 		{ width: document.documentElement.clientWidth, height: innerHeight }
 	);
 	host.style.top = `${p.top}px`;
@@ -254,6 +288,7 @@ async function openMenu(video: HTMLVideoElement) {
 	clearTimeout(hideTimer);
 	note('Reading the qualities…');
 	menu.hidden = false;
+	button.setAttribute('aria-expanded', 'true');
 	button.disabled = true;
 	clearTimeout(aheadTimer);
 	// At once, from what the site gave the page.
@@ -310,24 +345,26 @@ function closeMenu() {
 		menu.hidden = true;
 		menu.replaceChildren();
 	}
-	if (button) button.disabled = false;
+	if (button) {
+		button.disabled = false;
+		button.setAttribute('aria-expanded', 'false');
+	}
 }
 
 /** Hands the video to the app, with the quality picked (`null`: the app asks). */
 async function send(video: HTMLVideoElement, choice: string | null, items?: unknown[]) {
 	if (!button) return;
 	button.disabled = true;
-	button.textContent = 'Sending…';
+	show('sending');
 	const reply = (await chrome.runtime
 		.sendMessage({ videoButton: { src: srcOf(video), hints: hintsFor(video), choice, items } })
 		.catch((err: unknown) => ({ ok: false, error: String(err) }))) as { ok: boolean; error?: string };
-	button.textContent = reply?.ok ? 'Sent ✓' : 'Not available';
-	button.title = reply?.ok ? 'Sent to Shardload' : (reply?.error ?? '');
+	if (reply?.ok) show('sent');
+	else show('failed', reply?.error);
 	setTimeout(() => {
 		if (!button) return;
 		button.disabled = false;
-		button.textContent = LABEL;
-		button.title = 'Download with Shardload';
+		show('idle');
 	}, 2000);
 }
 
