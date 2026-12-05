@@ -600,14 +600,10 @@ mod tests {
         (m, id, reached, go)
     }
 
-    /// A slow download, queued but not started: its manager, id and URL.
-    async fn queued(name: &str) -> (Manager, TaskId, String) {
-        queued_with(name, "", async |_, _, _| {}).await
-    }
-
-    /// [`queued`], with `more` added to the test server's query, and `prepare` done before
-    /// the download is queued: the manager looks at its queue every second, so a download
-    /// queued before the test is ready for it may already have run.
+    /// A slow download, queued but not started: its manager, id and URL. `more` is added to
+    /// the test server's query, and `prepare` is done before the download is queued: the
+    /// manager looks at its queue every second, so a download queued before the test is
+    /// ready for it may already have run.
     async fn queued_with(
         name: &str,
         more: &str,
