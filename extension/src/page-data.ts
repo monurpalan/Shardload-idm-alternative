@@ -5,7 +5,7 @@
 // and dropped. The button's script (video-button.ts) asks by `postMessage` for one video at a
 // time. Anything that goes wrong here leaves the page as it was: the button then asks the app.
 
-import { tiktokItems, youtubeFormats, youtubePlayers, type Formats, type Noted } from './formats.ts';
+import { YOUTUBE_REPLIES, tiktokItems, youtubeFormats, youtubePlayers, type Formats, type Noted } from './formats.ts';
 
 /** How many videos are kept, newest last; a feed scrolled for long drops the oldest. */
 const KEEP = 300;
@@ -14,7 +14,7 @@ const MAX_BODY = 8 * 1024 * 1024;
 
 const youtube = /(^|\.)youtube\.com$/.test(location.hostname);
 const wanted = youtube
-	? /\/youtubei\/v1\/(player|reel\/reel_item_watch|reel\/reel_watch_sequence)\b/
+	? YOUTUBE_REPLIES
 	: /\/api\/(recommend\/item_list|preload\/item_list|prefetch\/explore\/item_list|related\/item_list|post\/item_list|item\/detail|repost\/item_list|favorite\/item_list|explore\/item_list)\b/;
 
 const noted = new Map<string, Formats>();

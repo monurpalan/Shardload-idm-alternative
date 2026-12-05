@@ -1,5 +1,5 @@
 // The qualities a video offers, read from what its site already gave the page, as IDM does:
-// YouTube's player response (`ytInitialPlayerResponse`, `/youtubei/v1/player`) and TikTok's
+// YouTube's player response (`ytInitialPlayerResponse`, `/youtubei/v1/player`, `get_watch`) and TikTok's
 // feed items (`itemList`, `__UNIVERSAL_DATA_FOR_REHYDRATION__`). The menu by a video then opens
 // at once instead of after yt-dlp's few seconds; the download still goes through yt-dlp with
 // the height picked. Pure, tested with node:test; page-data.ts feeds it, video-button.ts uses it.
@@ -129,6 +129,13 @@ export function youtubeFormats(response: unknown): Noted | null {
 	if (!video.length) return null;
 	return { key: `youtube:${id}`, formats: { heights: offers(video, audioSize), audio } };
 }
+
+/**
+ * The YouTube replies that carry player responses: the player's own, `get_watch` (a watch page
+ * opened from another, 2026-12: the player response and the page's next items, in a list) and
+ * the Shorts' (the one shown, and the next ones prefetched).
+ */
+export const YOUTUBE_REPLIES = /\/youtubei\/v1\/(player|get_watch|reel\/reel_item_watch|reel\/reel_watch_sequence)\b/;
 
 /** The player responses in a YouTube reply: itself, wrapped, or prefetched in a list of Shorts. */
 export function youtubePlayers(body: unknown, max = 50): unknown[] {

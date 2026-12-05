@@ -250,6 +250,17 @@ fetch('/cdn/7/thumb.png').then((r) => r.text());</script>`);
 <article><a href="/someone">someone</a> <a href="/someone/status/1234567890"><time datetime="2026-11-01">1 Nov</time></a>
 <video id="v" width="640" height="360" muted style="display:block;background:#000"></video></article>
 <script>v.src = URL.createObjectURL(new Blob([new Uint8Array(4096)], { type: 'video/mp4' }));</script>`);
+		} else if (url.pathname === '/watch' && req.headers.host?.startsWith('www.youtube.com') && url.searchParams.get('v') === YT_NEXT) {
+			// A watch page opened from another: no player in the page, it comes in get_watch.
+			res.writeHead(200, { 'content-type': 'text/html' });
+			res.end(`<!doctype html><title>watch</title><body style="margin:0;padding-top:120px">
+<script>fetch('/youtubei/v1/get_watch?prettyPrint=false', { method: 'POST', body: '{}' });</script>
+<video id="v" width="640" height="360" muted style="display:block;background:#000"></video>
+<script>v.src = URL.createObjectURL(new Blob([new Uint8Array(4096)], { type: 'video/mp4' }));</script>`);
+		} else if (url.pathname === '/youtubei/v1/get_watch' && req.headers.host?.startsWith('www.youtube.com')) {
+			const player = { ...YT_PLAYER, videoDetails: { videoId: YT_NEXT } };
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify([{ responseContext: {}, playerResponse: player }, { responseContext: {}, watchNextResponse: {} }]));
 		} else if (url.pathname === '/watch' && req.headers.host?.startsWith('www.youtube.com')) {
 			// A watch page as YouTube serves it, with the player's formats in it (see page-data.ts).
 			res.writeHead(200, { 'content-type': 'text/html' });
@@ -289,6 +300,9 @@ function serveTls(work, handle) {
 	const server = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, handle);
 	return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server)));
 }
+
+/** A video whose player comes in `get_watch`, as when YouTube opens a watch page from another. */
+const YT_NEXT = 'aBcDeFgHiJk';
 
 /** A YouTube player response, cut down: 1080p and 720p, and audio. */
 const YT_PLAYER = {
@@ -654,12 +668,16 @@ async function main() {
 			if (first?.url !== `${base}/user2/status/2222222222`) throw new Error(JSON.stringify(asked().items));
 		});
 
-		await test("on YouTube the menu lists the player's own heights at once", async () => {
+		for (const [id, how] of [
+			['dQw4w9WgXcQ', 'from the page'],
+			[YT_NEXT, 'from get_watch']
+		])
+		await test(`on YouTube the menu lists the player's own heights at once (${how})`, async () => {
 			if (!tls) {
 				console.log('      (no openssl: YouTube is not served here)');
 				return;
 			}
-			const page = await open(cdp, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+			const page = await open(cdp, `https://www.youtube.com/watch?v=${id}`);
 			const at = await centre(cdp, page, '#v');
 			let box = null;
 			await waitFor(async () => {
@@ -679,10 +697,11 @@ async function main() {
 			await sleep(300);
 			// 1080p comes first from the page; the stand-in app would have listed 720p first.
 			await click(cdp, page, { x: box.right - 40, y: box.bottom + 2 + 4 + 12 });
-			await waitFor(() => message((m) => m.type === 'media' && m.choice === '1080'), 'the video with its height');
-			const m = message((m) => m.type === 'media' && m.choice === '1080');
-			if (m.items?.[0]?.url !== 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') throw new Error(JSON.stringify(m.items));
-			const asked = message((m) => m.type === 'media_qualities' && !m.ahead && m.items?.[0]?.url?.includes('dQw4w9WgXcQ'));
+			const chosen = (m) => m.type === 'media' && m.choice === '1080' && m.items?.[0]?.url?.includes(id);
+			await waitFor(() => message(chosen), 'the video with its height');
+			const m = message(chosen);
+			if (m.items?.[0]?.url !== `https://www.youtube.com/watch?v=${id}`) throw new Error(JSON.stringify(m.items));
+			const asked = message((m) => m.type === 'media_qualities' && !m.ahead && m.items?.[0]?.url?.includes(id));
 			if (asked) throw new Error('the app was asked for the qualities');
 		});
 

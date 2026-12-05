@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asNoted, qualitiesOf, tiktokItems, videoKey, youtubeFormats, youtubePlayers } from './formats.ts';
+import { YOUTUBE_REPLIES, asNoted, qualitiesOf, tiktokItems, videoKey, youtubeFormats, youtubePlayers } from './formats.ts';
 
 /** Cut down from a watch page's `ytInitialPlayerResponse` (2026-11). */
 const PLAYER = {
@@ -105,6 +105,18 @@ test('player replies are found as they come, plain or wrapped', () => {
 		entries: [{ command: { reelWatchEndpoint: { videoId: 'dQw4w9WgXcQ', unserializedPrefetchData: { playerResponse: PLAYER } } } }]
 	};
 	assert.equal(youtubeFormats(youtubePlayers(sequence)[0])?.key, 'youtube:dQw4w9WgXcQ');
+});
+
+test('a watch page opened from another comes with its player in get_watch', () => {
+	// YouTube 2026-12: a list of the player response and the page's next items.
+	const reply = [{ responseContext: {}, playerResponse: PLAYER }, { responseContext: {}, watchNextResponse: {} }];
+	assert.equal(youtubeFormats(youtubePlayers(reply)[0])?.key, 'youtube:dQw4w9WgXcQ');
+	for (const read of ['player', 'get_watch', 'reel/reel_item_watch', 'reel/reel_watch_sequence']) {
+		assert.ok(YOUTUBE_REPLIES.test(`https://www.youtube.com/youtubei/v1/${read}?prettyPrint=false`), read);
+	}
+	for (const other of ['next', 'log_event', 'guide', 'get_watch_later', 'player_ads']) {
+		assert.ok(!YOUTUBE_REPLIES.test(`https://www.youtube.com/youtubei/v1/${other}?prettyPrint=false`), other);
+	}
 });
 
 test('a TikTok height only in H.265 is left out when another plays on Windows', () => {
