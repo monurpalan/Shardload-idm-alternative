@@ -18,6 +18,9 @@ import { msg } from './i18n.svelte.ts';
 export const canStart = (t: Task) => t.status === 'paused' || t.status === 'error';
 export const canPause = (t: Task) => t.status === 'downloading' || t.status === 'queued';
 
+/** Where the downloads are written, for those whose file is chosen. */
+const paths = (sel: Task[]) => sel.flatMap((t) => (t.path ? [t.path] : []));
+
 /** What the menu's items do that the window itself handles. */
 export interface MenuActions {
 	/** Runs an action, showing its error instead of losing it. */
@@ -89,6 +92,11 @@ export function taskMenu(task: Task, sel: Task[], a: MenuActions): Item[] {
 			label: msg('Copy link'),
 			action: () => run(navigator.clipboard.writeText(sel.map((t) => t.url).join('\n'))),
 			separated: true
+		},
+		{
+			label: msg('Copy file path'),
+			action: () => run(navigator.clipboard.writeText(paths(sel).join('\n'))),
+			disabled: paths(sel).length === 0
 		},
 		{
 			label: msg('Where did it come from?'),

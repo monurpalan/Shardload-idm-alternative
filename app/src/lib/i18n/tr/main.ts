@@ -50,6 +50,7 @@ export default {
 	'Rename…': 'Yeniden adlandır…',
 	'Move…': 'Taşı…',
 	'Copy link': 'Bağlantıyı kopyala',
+	'Copy file path': 'Dosya yolunu kopyala',
 	'Download again': 'Yeniden indir',
 	'Remove…': 'Kaldır…',
 

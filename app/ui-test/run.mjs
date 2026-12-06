@@ -292,11 +292,20 @@ async function flows(page, home, test) {
 		await page.click(row, 'report.pdf', 'right');
 		await waitFor(() => page.exists('.menu[role=menu]'), 'the menu');
 		const items = await page.run(`return [...document.querySelectorAll('.menu [role=menuitem]')].map((e) => e.textContent.trim());`);
-		for (const want of ['Open', 'Show in folder', 'Rename…', 'Copy link', 'Remove…']) {
+		for (const want of ['Open', 'Show in folder', 'Rename…', 'Copy link', 'Copy file path', 'Remove…']) {
 			if (!items.some((i) => i.startsWith(want))) throw new Error(`no "${want}" in ${items.join(', ')}`);
 		}
 		await page.key('Escape', 'Escape', 27);
 		await waitFor(async () => !(await page.exists('.menu[role=menu]')), 'the menu to close');
+	});
+
+	await test('copying a download\'s file path', async () => {
+		await page.click(row, 'report.pdf', 'right');
+		await waitFor(() => page.exists('.menu[role=menu]'), 'the menu');
+		await page.click('.menu [role=menuitem]', 'Copy file path');
+		const clipboard = () =>
+			execFileSync('powershell', ['-NoProfile', '-Command', 'Get-Clipboard'], { encoding: 'utf8' }).trim();
+		await waitFor(async () => clipboard() === downloaded, `${downloaded} on the clipboard`);
 	});
 
 	await test('removing asks first; cancelled it keeps the download, confirmed it deletes the file too', async () => {
