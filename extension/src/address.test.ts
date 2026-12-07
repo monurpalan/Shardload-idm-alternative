@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { postAddress, videoAddress, youtubeVideo, type Hints } from './address.ts';
+import { instagramVideo, postAddress, videoAddress, youtubeVideo, type Hints } from './address.ts';
 
 const hints = (h: Partial<Hints>): Hints => ({ page: '', around: [], near: [], ids: [], ...h });
 
@@ -61,6 +61,30 @@ test('Instagram reels, and other sites left to the usual way', () => {
 	const a = videoAddress(hints({ page: 'https://www.instagram.com/', near: ['https://www.instagram.com/someone/reel/C1a2B3c4D5e/'] }));
 	assert.equal(a.url, 'https://www.instagram.com/reel/C1a2B3c4D5e/');
 	assert.deepEqual(videoAddress(hints({ page: 'https://vimeo.com/123' })), { known: false, url: null });
+});
+
+test('an Instagram post opened over a profile is the post itself, not its sound', () => {
+	// The post's header links its sound ("Original audio") before the post's own time link.
+	const opened = hints({
+		page: 'https://www.instagram.com/p/DgNkvtQx5Dw/',
+		near: [
+			'https://www.instagram.com/tulaygokcimenofficial/',
+			'https://www.instagram.com/planorsoft/',
+			'https://www.instagram.com/reels/audio/1503351561658826/',
+			'https://www.instagram.com/p/DgNkvtQx5Dw/'
+		]
+	});
+	assert.equal(videoAddress(opened).url, 'https://www.instagram.com/p/DgNkvtQx5Dw/');
+	// In the feed the page says nothing: the post's own link, never the sound's.
+	const feed = hints({
+		page: 'https://www.instagram.com/',
+		near: ['https://www.instagram.com/reels/audio/1503351561658826/', 'https://www.instagram.com/p/DgNkvtQx5Dw/']
+	});
+	assert.equal(videoAddress(feed).url, 'https://www.instagram.com/p/DgNkvtQx5Dw/');
+	assert.equal(instagramVideo('https://www.instagram.com/reels/audio/1503351561658826/'), null);
+	// The reels feed itself is no video.
+	assert.equal(instagramVideo('https://www.instagram.com/reels/'), null);
+	assert.equal(instagramVideo('https://www.instagram.com/reels/DgdXP7MBPFz/'), 'https://www.instagram.com/reel/DgdXP7MBPFz/');
 });
 
 test("on any other site, the post a video is in: the link holding its time", () => {

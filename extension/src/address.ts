@@ -72,11 +72,11 @@ export function tiktokVideo(url: string): string | null {
 	return m ? `https://www.tiktok.com/@${m[1]}/video/${m[2]}` : null;
 }
 
-/** An Instagram reel's or post's address, or `null`. */
+/** An Instagram reel's or post's address, or `null`; never a sound's (`/reels/audio/<id>`). */
 export function instagramVideo(url: string): string | null {
 	const u = parse(url);
 	if (!u || !site(u.hostname, 'instagram.com')) return null;
-	const m = u.pathname.match(/^(?:\/[\w.]+)?\/(reels?|p|tv)\/([\w-]+)/);
+	const m = u.pathname.match(/^(?:\/[\w.]+)?\/(reels?|p|tv)\/(?!audio\/)([\w-]+)/);
 	return m ? `https://www.instagram.com/${m[1] === 'p' ? 'p' : 'reel'}/${m[2]}/` : null;
 }
 
@@ -108,7 +108,9 @@ export function videoAddress(h: Hints): Address {
 		return { known: true, url: first([...h.around, ...h.near], tiktokVideo) ?? tiktokVideo(h.page) };
 	}
 	if (site(host, 'instagram.com')) {
-		return { known: true, url: first(h.around, instagramVideo) ?? first(h.near, instagramVideo) ?? instagramVideo(h.page) };
+		// The link a video is inside (a grid, the feed); else the post open on the page, also one
+		// opened over a profile; else a link near it.
+		return { known: true, url: first(h.around, instagramVideo) ?? instagramVideo(h.page) ?? first(h.near, instagramVideo) };
 	}
 	return { known: false, url: postAddress(h) };
 }
