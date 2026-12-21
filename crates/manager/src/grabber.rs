@@ -105,7 +105,7 @@ pub async fn grab(
                 let base = Url::parse(&final_url).unwrap_or_else(|_| page.clone());
                 for link in links(&html, &base) {
                     let key = strip_fragment(&link.url);
-                    if is_page(&link.url) {
+                    if !link.file && is_page(&link.url) {
                         if depth < deepest
                             && (!opts.same_site || site_of(&link.url) == site)
                             && seen_pages.insert(key)
@@ -158,11 +158,15 @@ pub fn fuzz_links(html: &str) {
 struct Link {
     url: Url,
     text: String,
+    /// The page says it is a file (a player's source, `<a download>`), whatever its
+    /// address looks like.
+    file: bool,
 }
 
-/// The links of a page: `<a href>` with their text, and the sources of pictures, video,
-/// audio and frames. Links that are not web addresses (`mailto:`, `javascript:`, …) are
-/// left out.
+/// The links of a page: `<a href>` with their text, the sources of pictures, video, audio
+/// and frames, the media named for link previews, and the files named in scripts and in
+/// the data and handlers of tags. Links that are not web addresses (`mailto:`,
+/// `javascript:`, …) are left out.
 fn links(html: &str, page: &Url) -> Vec<Link> {
     let mut out = Vec::new();
     let mut base = page.clone();
@@ -187,6 +191,20 @@ fn links(html: &str, page: &Url) -> Vec<Link> {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.as_str())
         };
+        for (key, value) in &attrs {
+            if key.starts_with("on") || value.trim_start().starts_with(['{', '[']) {
+                out.extend(script_files(value));
+            } else if key.starts_with("data-")
+                && key != "data-src"
+                && (value.starts_with('/') || value.starts_with("http"))
+            {
+                out.extend(resolve(&base, value).filter(names_a_file).map(|url| Link {
+                    url,
+                    text: String::new(),
+                    file: true,
+                }));
+            }
+        }
         match name.as_str() {
             "script" | "style" => {
                 let close = format!("</{name}");
@@ -205,6 +223,21 @@ fn links(html: &str, page: &Url) -> Vec<Link> {
                     out.push(Link {
                         url: u,
                         text: String::new(),
+                        file: false,
+                    });
+                }
+            }
+            // The page's own video, song or picture, named for link previews and players.
+            "meta"
+                if ["property", "name", "itemprop"]
+                    .iter()
+                    .any(|k| attr(k).is_some_and(is_media_meta)) =>
+            {
+                if let Some(u) = attr("content").and_then(|h| resolve(&base, h)) {
+                    out.push(Link {
+                        url: u,
+                        text: String::new(),
+                        file: false,
                     });
                 }
             }
@@ -222,17 +255,22 @@ fn links(html: &str, page: &Url) -> Vec<Link> {
                     } else {
                         attr("alt").map(clean_text).unwrap_or_default()
                     };
-                    out.push(Link { url: u, text });
+                    out.push(Link {
+                        url: u,
+                        text,
+                        file: attr("download").is_some(),
+                    });
                 }
             }
-            "img" | "video" | "audio" | "source" | "embed" | "iframe" | "frame" => {
+            "img" | "video" | "audio" | "source" | "track" | "embed" | "iframe" | "frame" => {
+                let file = matches!(name.as_str(), "video" | "audio" | "source" | "track");
                 for key in ["src", "data-src"] {
                     if let Some(u) = attr(key).and_then(|h| resolve(&base, h)) {
                         let text = attr("alt")
                             .or(attr("title"))
                             .map(clean_text)
                             .unwrap_or_default();
-                        out.push(Link { url: u, text });
+                        out.push(Link { url: u, text, file });
                     }
                 }
             }
@@ -254,30 +292,102 @@ fn refresh_target(content: &str) -> Option<&str> {
         .filter(|u| !u.is_empty())
 }
 
-/// Full addresses in quotes in a script that name a file worth downloading (an archive, a
-/// program, video, music or a document): not the page's own scripts, styles or pictures.
+/// Whether a `<meta>` of this name holds the address of the page's video, sound or picture.
+fn is_media_meta(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "og:video"
+            | "og:video:url"
+            | "og:video:secure_url"
+            | "og:audio"
+            | "og:audio:url"
+            | "og:audio:secure_url"
+            | "og:image"
+            | "og:image:url"
+            | "og:image:secure_url"
+            | "twitter:player:stream"
+            | "contenturl"
+    )
+}
+
+/// Whether an address names a file worth downloading (an archive, a program, video, music
+/// or a document): not a page's own scripts, styles or pictures.
+fn names_a_file(u: &Url) -> bool {
+    let name = u.path().rsplit('/').next().unwrap_or_default();
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    // Streaming playlists: no category of their own.
+    ext.eq_ignore_ascii_case("m3u8")
+        || ext.eq_ignore_ascii_case("mpd")
+        || crate::task::Category::for_name(name) != crate::task::Category::General
+}
+
+/// Full addresses in a script that open a quoted text and name a file worth downloading.
+/// The quotes are not paired up: an apostrophe in a comment or a song's words would put
+/// every pair after it out of step.
 fn script_files(script: &str) -> Vec<Link> {
     let mut out = Vec::new();
-    for quote in ['"', '\''] {
-        for piece in script.split(quote).skip(1).step_by(2) {
-            // JSON in a script writes `/` as `\/`.
-            let piece = piece.replace("\\/", "/");
-            if !(piece.starts_with("https://") || piece.starts_with("http://")) {
-                continue;
-            }
-            let Ok(u) = Url::parse(&piece) else {
-                continue;
-            };
-            let name = u.path().rsplit('/').next().unwrap_or_default();
-            if crate::task::Category::for_name(name) != crate::task::Category::General {
-                out.push(Link {
-                    url: u,
-                    text: String::new(),
-                });
-            }
+    let mut from = 0;
+    while let Some(at) = script[from..].find("http").map(|i| from + i) {
+        from = at + "http".len();
+        if !script[..at].ends_with(['"', '\'', '`']) {
+            continue;
+        }
+        let (address, len) = script_address(&script[at..]);
+        from = from.max(at + len);
+        if !(address.starts_with("https://") || address.starts_with("http://"))
+            || address.contains("${")
+        {
+            continue;
+        }
+        if let Some(url) = Url::parse(&address).ok().filter(names_a_file) {
+            out.push(Link {
+                url,
+                text: String::new(),
+                file: true,
+            });
         }
     }
     out
+}
+
+/// The address `s` starts with, up to the end of its quoted text, and its length in `s`.
+/// Escapes are undone however deep: JSON writes `/` as `\/` and `&` as `\u0026`, and JSON
+/// kept in a script's string (as Next.js pages do) has its quotes and backslashes escaped again.
+fn script_address(s: &str) -> (String, usize) {
+    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>');
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(c) = s[i..].chars().next() {
+        if ends(c) {
+            break;
+        }
+        if c != '\\' {
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        let after = s[i..].trim_start_matches('\\');
+        let at = s.len() - after.len();
+        if after.starts_with('/') {
+            out.push('/');
+            i = at + 1;
+            continue;
+        }
+        let escaped = after
+            .strip_prefix('u')
+            .and_then(|h| h.get(..4))
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .and_then(char::from_u32);
+        match escaped {
+            Some(c) if !ends(c) => {
+                out.push(c);
+                i = at + 5;
+            }
+            // An escaped quote or line end: the text is over.
+            _ => break,
+        }
+    }
+    (out, i)
 }
 
 /// Where a tag that starts at `s` (after its `<`) ends: its `>`, outside quotes.
@@ -517,6 +627,62 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    fn urls(html: &str) -> Vec<String> {
+        links(html, &page())
+            .into_iter()
+            .map(|l| l.url.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn files_in_json_kept_in_a_script_string() {
+        // As Next.js pages carry their data, once and twice escaped.
+        let html = r#"<script>self.__next_f.push([1,"{\"title\":\"Don't\",\"audio\":\"https://cdn.example.net/1/song.m4a\",\"n\":1}"])</script>
+<script>x("{\\\"v\\\":\\\"https:\\\/\\\/cdn.example.net\\\/v.mp4?a=1\\u0026b=2\\\"}")</script>
+<script>{"hls":"https:\u002F\u002Fcdn.example.net\u002Flive.m3u8","js":"https://cdn.example.net/a.js"}</script>"#;
+        assert_eq!(
+            urls(html),
+            [
+                "https://cdn.example.net/1/song.m4a",
+                "https://cdn.example.net/v.mp4?a=1&b=2",
+                "https://cdn.example.net/live.m3u8",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_apostrophe_does_not_hide_the_files_after_it() {
+        let html = r#"<script>// don't touch
+var a = 'https://dl.example.net/a.zip', b = `https://dl.example.net/${v}/b.zip`;</script>"#;
+        assert_eq!(urls(html), ["https://dl.example.net/a.zip"]);
+    }
+
+    #[test]
+    fn files_in_previews_data_and_handlers() {
+        let html = r#"<meta property="og:audio" content="https://cdn.example.net/og.mp3">
+<meta property="og:title" content="https://cdn.example.net/title.mp3">
+<div data-page="{&quot;file&quot;:&quot;https:\/\/cdn.example.net\/in.pdf&quot;}"></div>
+<div data-mp3="/songs/1.mp3" data-link="/songs/"></div>
+<button onclick="location.href='https://dl.example.net/tool.msi'">Get</button>"#;
+        assert_eq!(
+            urls(html),
+            [
+                "https://cdn.example.net/og.mp3",
+                "https://cdn.example.net/in.pdf",
+                "https://www.example.org/songs/1.mp3",
+                "https://dl.example.net/tool.msi",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_the_page_calls_a_file_is_one() {
+        let html = r#"<audio src="/play/42"></audio><a href="/get/7" download>Get</a>
+<a href="/about">About</a><img src="/pic/1">"#;
+        let files: Vec<bool> = links(html, &page()).into_iter().map(|l| l.file).collect();
+        assert_eq!(files, [true, true, false, false]);
     }
 
     #[test]
