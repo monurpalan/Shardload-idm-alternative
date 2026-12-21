@@ -344,23 +344,20 @@ pub async fn update(
             Err(e) => return Err(e),
         }
     }
-    std::fs::rename(&part, &req.output)?;
-    std::fs::remove_file(&state_path).ok();
-    if opts.mark_of_the_web {
-        crate::mark_of_the_web(&req.output, &target, &req.headers);
-    }
-    if let Some(p) = progress {
-        p.send_modify(|p| p.phase = Phase::Done);
-    }
+    // The checksum the user gave (or one found) counts here too: the `.zsync` only says what
+    // the server meant to send.
+    let moved_to =
+        crate::protocol::finish(&whole, opts, progress, cancel, &part, &state_path).await?;
     let (reused, from) = state.zsync.map_or((0, None), |z| (z.reused, z.from));
     Ok(Delta {
         outcome: Outcome {
             size: control.length,
             resumed_from,
             elapsed: started.elapsed(),
-            checksum: None,
-            checksum_from: None,
+            checksum: opts.checksum.clone(),
+            checksum_from: opts.checksum_from.clone(),
             structure: None,
+            moved_to,
         },
         reused,
         from,

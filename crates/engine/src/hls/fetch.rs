@@ -245,7 +245,8 @@ pub async fn download_hls(
     )
     .await?;
     if opts.mark_of_the_web {
-        crate::mark_of_the_web(&req.output, &req.video, &req.headers);
+        let file = outcome.moved_to.as_deref().unwrap_or(&req.output);
+        crate::mark_of_the_web(file, &req.video, &req.headers);
     }
     Ok(outcome)
 }
@@ -356,6 +357,8 @@ pub(crate) async fn segmented(
             Source::Joined(path) => (path.clone(), 0.0),
         });
     }
+    let wanted = output;
+    let output = &crate::place::final_path(wanted, opts.conflict);
     match ffmpeg {
         Some(ffmpeg) => {
             if let Some(p) = progress {
@@ -385,6 +388,7 @@ pub(crate) async fn segmented(
         checksum: None,
         checksum_from: None,
         structure: None,
+        moved_to: (output != wanted).then(|| output.clone()),
     })
 }
 
@@ -508,6 +512,7 @@ pub(crate) async fn keep_tracks(
             (_, 0) | (1, _) => out.with_extension(format!("video.{ext}")),
             _ => out.with_extension(format!("audio.{ext}")),
         };
+        let to = crate::place::final_path(&to, crate::place::Conflict::Rename);
         if let Err(io) = tokio::fs::rename(path, &to).await {
             return Error::State(format!("{e}; could not keep {}: {io}", to.display()));
         }

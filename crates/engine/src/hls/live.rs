@@ -268,19 +268,20 @@ async fn finish(
         .filter(|t| t.file.exists())
         .map(|t| (t.file.clone(), 0.0))
         .collect();
+    let output = &crate::place::final_path(&req.output, opts.conflict);
     match &req.ffmpeg {
         Some(ffmpeg) => {
-            if let Err(e) = mux(ffmpeg, &joined[0], joined.get(1), &req.output, None).await {
+            if let Err(e) = mux(ffmpeg, &joined[0], joined.get(1), output, None).await {
                 // A recording cannot be made again: keep it as it came.
-                let e = super::fetch::keep_tracks(e, &joined, &req.output, Some("ts")).await;
+                let e = super::fetch::keep_tracks(e, &joined, output, Some("ts")).await;
                 tokio::fs::remove_dir_all(dir).await.ok();
                 return Err(e);
             }
         }
-        None => tokio::fs::rename(&joined[0].0, &req.output).await?,
+        None => tokio::fs::rename(&joined[0].0, output).await?,
     }
     tokio::fs::remove_dir_all(dir).await.ok();
-    let size = tokio::fs::metadata(&req.output).await?.len();
+    let size = tokio::fs::metadata(output).await?.len();
     if let Some(p) = progress {
         p.send_modify(|p| {
             p.phase = Phase::Done;
@@ -289,7 +290,7 @@ async fn finish(
         });
     }
     if opts.mark_of_the_web {
-        crate::mark_of_the_web(&req.output, &req.video, &req.headers);
+        crate::mark_of_the_web(output, &req.video, &req.headers);
     }
     Ok(Outcome {
         size,
@@ -298,6 +299,7 @@ async fn finish(
         checksum: None,
         checksum_from: None,
         structure: None,
+        moved_to: (*output != req.output).then(|| output.clone()),
     })
 }
 

@@ -354,6 +354,11 @@ fn subtitle_path(video: &Path, label: &str, ext: &str) -> PathBuf {
     )))
 }
 
+/// How the `i`th subtitle track is told apart in its file's name.
+fn subtitle_label(sub: &Subtitle, i: usize) -> String {
+    sub.language.clone().unwrap_or_else(|| (i + 1).to_string())
+}
+
 /// Whether a download joins separate video and audio, which needs ffmpeg: a page in a
 /// format that merges two, or a stream with its own audio.
 fn joins_tracks(stream: &Stream) -> bool {
@@ -405,18 +410,40 @@ fn merge_headers(old: &[(String, String)], fresh: &[(String, String)]) -> Vec<(S
         .collect()
 }
 
-/// The file and the engine's partial data and state next to it (for streams, the folder
-/// of segments).
-fn delete_files_of(path: &Path) {
+/// The files of `task`, whose file is (to be) `path`: the file once it is there, the engine's
+/// partial data and state next to it (for streams, the folder of segments), its subtitles, and
+/// what yt-dlp leaves. Files that are only named like it are the user's and stay, as does one
+/// at `path` while the download is not finished.
+fn delete_files_of(task: &Task, path: &Path) {
+    let stream = task.stream.as_ref();
+    let page = stream.is_some_and(|s| s.ytdlp.is_some());
+    // yt-dlp and torrents write under the file's own name from the start.
+    let written = page
+        || torrent::is_torrent(&task.url)
+        || task.finished_at.is_some()
+        || task.error_kind == Some(ErrorKind::Checksum);
+    if written {
+        std::fs::remove_file(path).ok();
+    }
     let with = |suffix: &str| {
         let mut p = path.as_os_str().to_owned();
         p.push(suffix);
         PathBuf::from(p)
     };
-    for suffix in ["", ".shardload-part", ".shardload-state"] {
+    for suffix in [".shardload-part", ".shardload-state"] {
         std::fs::remove_file(with(suffix)).ok();
     }
     std::fs::remove_dir_all(with(".shardload-hls")).ok();
+    if task.finished_at.is_some() {
+        for (i, sub) in stream.iter().flat_map(|s| s.subtitles.iter().enumerate()) {
+            for ext in ["vtt", "ttml"] {
+                std::fs::remove_file(subtitle_path(path, &subtitle_label(sub, i), ext)).ok();
+            }
+        }
+    }
+    if !page {
+        return;
+    }
     // yt-dlp's partial files: `<stem>.f137.mp4.part`, `<stem>.mp4.ytdl` and the like; the
     // formats the engine downloads before joining them: `<stem>.f137.mp4` and its partial
     // files.
@@ -425,7 +452,6 @@ fn delete_files_of(path: &Path) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let partial = name.ends_with(".part") || name.ends_with(".ytdl");
-            let subtitles = name.ends_with(".vtt") || name.ends_with(".ttml");
             let format = name
                 .strip_prefix(&prefix)
                 .and_then(|rest| rest.strip_prefix('f'))
@@ -434,7 +460,7 @@ fn delete_files_of(path: &Path) {
                     id.chars().any(|c| c.is_ascii_digit())
                         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 });
-            if name.starts_with(&prefix) && (partial || subtitles || format) {
+            if name.starts_with(&prefix) && (partial || format) {
                 std::fs::remove_file(entry.path()).ok();
             }
         }

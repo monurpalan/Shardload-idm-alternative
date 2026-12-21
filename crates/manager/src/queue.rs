@@ -312,28 +312,66 @@ impl Inner {
         let why = *lock(&stop);
         // The server asks to log in and a login is saved for the site: try it once.
         let logged_in = why.is_none() && self.saved_login_may_help(id, &result).await;
-        let recorded = match (&result, why) {
-            _ if logged_in => {
-                tracing::info!(id, "trying the saved login");
-                self.db.set_status(id, Status::Queued, None).await
-            }
+        self.keep_place(id, &result).await;
+        let recorded = if logged_in {
+            tracing::info!(id, "trying the saved login");
+            self.db.set_status(id, Status::Queued, None).await
+        } else {
+            self.record_end(id, &result, why, note).await
+        };
+        if let Err(e) = recorded {
+            tracing::error!(id, "could not record the end of a download: {e}");
+        }
+        self.ended(id, &stop, why, result.is_ok()).await;
+    }
+
+    /// Records how a download ended, by itself or stopped (`why`).
+    async fn record_end(
+        self: &Arc<Self>,
+        id: TaskId,
+        result: &Result<Outcome>,
+        why: Option<Stop>,
+        note: Option<String>,
+    ) -> Result<()> {
+        match (result, why) {
             // A recording stopped ends well; removed (or downloaded again), it is not done.
             (Ok(_), Some(Stop::Remove)) => Ok(()),
             (Ok(outcome), _) => self.record_done(id, outcome, note).await,
             (Err(Error::Engine(shardload_engine::Error::Cancelled)), Some(Stop::Pause)) => {
                 self.db.set_status(id, Status::Paused, None).await
             }
-            // Stays "downloading" so the next open resumes it.
-            (Err(Error::Engine(shardload_engine::Error::Cancelled)), Some(Stop::Shutdown)) => {
-                Ok(())
-            }
-            (Err(Error::Engine(shardload_engine::Error::Cancelled)), Some(Stop::Remove)) => Ok(()),
+            // Closing: stays "downloading" so the next open resumes it.
+            (
+                Err(Error::Engine(shardload_engine::Error::Cancelled)),
+                Some(Stop::Shutdown | Stop::Remove),
+            ) => Ok(()),
             (Err(e), _) => self.record_failure(id, e).await,
-        };
-        if let Err(e) = recorded {
-            tracing::error!(id, "could not record the end of a download: {e}");
         }
-        self.ended(id, &stop, why, result.is_ok()).await;
+    }
+
+    /// Records where the finished file went when not where the download has it: another file
+    /// took that name meanwhile.
+    async fn keep_place(&self, id: TaskId, result: &Result<Outcome>) {
+        let moved_to = match result {
+            Ok(outcome) => &outcome.moved_to,
+            Err(Error::Engine(shardload_engine::Error::ChecksumMismatch { moved_to, .. })) => {
+                moved_to
+            }
+            Err(_) => return,
+        };
+        let Some(path) = moved_to else { return };
+        let Ok(Some(task)) = self.db.get(id).await else {
+            return;
+        };
+        let name = file_name(path);
+        tracing::info!(id, "its name was taken meanwhile: saved as {name}");
+        let category = Category::for_name(&name);
+        let place = self
+            .db
+            .set_place(id, &task.dir, Some(&name), Some(path), category);
+        if let Err(e) = place.await {
+            tracing::error!(id, "could not record where the file went: {e}");
+        }
     }
 
     /// The server asked to log in (or for an SSH key's passphrase) and a login is saved for
@@ -509,7 +547,9 @@ impl Inner {
             .set_content(id, content.map(sniff::Content::label).as_deref())
             .await?;
         if sniff::check(name, content) == Some(sniff::Finding::WebPage) {
-            delete_files_of(path);
+            // Only the page: a plain download has no other files, and those named like it are
+            // the user's.
+            std::fs::remove_file(path).ok();
             return Ok(Some(format!(
                 "the server sent a web page, not {name}: often a sign-in page or a link that \
                  expired; get a fresh link from the site"

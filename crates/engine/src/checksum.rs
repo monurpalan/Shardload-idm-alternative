@@ -171,6 +171,7 @@ pub(crate) async fn verify(
             expected: want.to_string(),
             actual: format!("{}:{}", algorithm.name(), hex(&got)),
             origin: None,
+            moved_to: None,
         })
     }
 }

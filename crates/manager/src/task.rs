@@ -149,8 +149,9 @@ impl ErrorKind {
         Some(match e {
             E::AuthRequired { .. } | E::KeyLocked { .. } => ErrorKind::Auth,
             E::Status(404) | E::LinkExpired(410) | E::NotFound(_) => ErrorKind::Missing,
-            E::LinkExpired(_) => ErrorKind::Expired,
-            E::FileChanged | E::HtmlResponse => ErrorKind::Changed,
+            // A page instead of the file is mostly a sign-in page or an expired link's.
+            E::LinkExpired(_) | E::HtmlResponse => ErrorKind::Expired,
+            E::FileChanged => ErrorKind::Changed,
             E::DiskFull { .. } => ErrorKind::Disk,
             E::ChecksumMismatch { .. } => ErrorKind::Checksum,
             _ => return None,

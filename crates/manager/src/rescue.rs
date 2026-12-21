@@ -113,9 +113,12 @@ impl Manager {
             .map_err(|e| e.to_string());
         let (bytes, size) = match adopted {
             Ok(Adopted::Kept { bytes, size }) => (bytes, size),
-            Ok(Adopted::StartOver(why)) => {
-                // It holds a file the server no longer serves; the browser's entry goes too.
-                std::fs::remove_file(partial).ok();
+            Ok(Adopted::StartOver { why, changed }) => {
+                // Deleted only when it holds a file the server no longer serves: after a sign-in
+                // page or an expired link, it is still good.
+                if changed {
+                    std::fs::remove_file(partial).ok();
+                }
                 return (0, Some(why));
             }
             Err(e) => return (0, Some(e)),

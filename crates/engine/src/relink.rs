@@ -91,8 +91,10 @@ pub async fn patch_url(req: &Request, opts: &Options) -> Result<()> {
 pub enum Adopted {
     /// Its first `bytes` are kept; the download goes on from there. `size`: the whole file's.
     Kept { bytes: u64, size: u64 },
-    /// Nothing is kept, for this reason; the download starts from the beginning.
-    StartOver(String),
+    /// Nothing is taken over, for this reason; the download starts from the beginning.
+    /// `changed`: the server showed that it has another file now, so the partial file is of no
+    /// use; otherwise (a sign-in page, a server that sends no parts today) it may still be.
+    StartOver { why: String, changed: bool },
 }
 
 /// Takes over `partial`, the first `received` bytes of `req.url` that another program wrote,
@@ -114,18 +116,24 @@ pub async fn adopt_partial(
     let http = Http::new(&crate::download::http_config(&req.headers, opts))?;
     // Asks for the first sample only, so the server does not send the rest.
     let (remote, head) = http.probe_sample(&req.url, len, 0).await?;
+    let start_over = |why: &str, changed| {
+        Ok(Adopted::StartOver {
+            why: why.to_owned(),
+            changed,
+        })
+    };
+    let page = |p: &Path| p.extension().is_some_and(|e| e == "html" || e == "htm");
+    if remote.html && !page(&req.output) {
+        return start_over("the server sent a web page instead of the file", false);
+    }
     let Some(total) = remote.size.filter(|_| remote.ranges) else {
-        return Ok(Adopted::StartOver(
-            "the server does not send parts of the file".into(),
-        ));
+        return start_over("the server does not send parts of the file", false);
     };
     if size.is_some_and(|s| s != total) || have > total {
-        return Ok(Adopted::StartOver(
-            "the file on the server has another size now".into(),
-        ));
+        return start_over("the file on the server has another size now", true);
     }
     if have == 0 {
-        return Ok(Adopted::StartOver("the partial file is empty".into()));
+        return start_over("the partial file is empty", true);
     }
     let file = std::fs::File::open(partial)?;
     for start in [0, have - len] {
@@ -135,9 +143,7 @@ pub async fn adopt_partial(
             _ => http.fetch(&remote, start, start + len, 1).await?,
         };
         if theirs != mine {
-            return Ok(Adopted::StartOver(
-                "the server sends a different file now".into(),
-            ));
+            return start_over("the server sends a different file now", true);
         }
     }
     drop(file);

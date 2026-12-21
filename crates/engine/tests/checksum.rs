@@ -132,6 +132,7 @@ async fn mismatch_fails_and_keeps_the_file() {
             expected,
             actual,
             origin: None,
+            ..
         }) => {
             assert_eq!(expected, wrong.to_string());
             assert_eq!(actual, sha256_of(12, size));
@@ -203,6 +204,7 @@ async fn wrong_checksum_found_in_sha256sums_fails_like_a_given_one() {
                 expected,
                 actual,
                 origin,
+                ..
             } = e
             else {
                 panic!("expected a mismatch, got {e:?}");

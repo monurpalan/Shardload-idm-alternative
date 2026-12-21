@@ -288,15 +288,17 @@ async fn get(
         (url, mirrors, output, opts)
     };
     let dir = dir.unwrap_or_default();
+    // A name given is meant, whatever is there.
+    let conflict = if overwrite || output.is_some() {
+        Conflict::Overwrite
+    } else {
+        Conflict::Rename
+    };
+    let opts = Options { conflict, ..opts };
     let output = match output {
         Some(o) => dir.join(o),
         None => match shardload_engine::probe(&url, &headers, &opts).await {
             Ok(p) => {
-                let conflict = if overwrite {
-                    Conflict::Overwrite
-                } else {
-                    Conflict::Rename
-                };
                 let path = shardload_engine::target(&dir, &p.name, &url, conflict);
                 if !quiet {
                     eprintln!("saving as {}", path.display());
@@ -333,6 +335,9 @@ async fn get(
     }
     match result {
         Ok(done) => {
+            if let Some(path) = &done.moved_to {
+                eprintln!("the name was taken meanwhile; saved as {}", path.display());
+            }
             if !quiet {
                 let secs = done.elapsed.as_secs_f64();
                 eprintln!(

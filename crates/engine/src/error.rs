@@ -66,13 +66,15 @@ pub enum Error {
     #[error("{0}")]
     State(String),
     /// The finished file does not match the checksum the user gave, or one found for it
-    /// (`origin` says where, e.g. `SHA256SUMS`). The file is kept (under its final name) so
-    /// it can be inspected; downloading again starts over.
+    /// (`origin` says where, e.g. `SHA256SUMS`). The file is kept so it can be inspected, under
+    /// its final name or, when another file is there, a numbered one (`moved_to`);
+    /// downloading again starts over.
     #[error("{}", mismatch(expected, actual, origin.as_deref()))]
     ChecksumMismatch {
         expected: String,
         actual: String,
         origin: Option<String>,
+        moved_to: Option<std::path::PathBuf>,
     },
     /// Another download is writing the same file.
     #[error("{} is already being downloaded", .0.display())]

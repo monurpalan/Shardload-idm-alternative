@@ -42,7 +42,9 @@
 	// A program dressed as a document or a video, by its name (`report.pdf.exe`) or by its
 	// bytes; or a web page (a sign-in page, an error) saved where the name promised a file.
 	const disguised = $derived(task.status === 'done' && task.warning?.kind === 'disguised');
-	const webPage = $derived(task.status === 'error' && task.warning?.kind === 'webpage');
+	// The second: told by the server's answer, with what was downloaded before kept.
+	const pageAnswer = $derived(task.error_kind === 'expired' && task.error?.includes('HTML page'));
+	const webPage = $derived(task.status === 'error' && (task.warning?.kind === 'webpage' || pageAnswer));
 	/** Checked against a checksum read off the page: a weaker promise than a publisher's. */
 	const fromPage = $derived(task.checksum_from === 'page' && task.checksum !== null);
 

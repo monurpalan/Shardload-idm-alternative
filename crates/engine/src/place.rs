@@ -57,6 +57,31 @@ pub fn target_avoiding(
     unreachable!("u32 names exhausted")
 }
 
+/// Where a finished file goes: `output`, or with [`Conflict::Rename`] and a file there by now
+/// (it was free when the download started), the next free numbered name.
+pub fn final_path(output: &Path, conflict: Conflict) -> PathBuf {
+    let name = match (conflict, output.file_name()) {
+        // A link that leads nowhere is there too.
+        (Conflict::Rename, Some(n)) if output.symlink_metadata().is_ok() => n.to_string_lossy(),
+        _ => return output.to_owned(),
+    };
+    (1u32..)
+        .map(|n| output.with_file_name(numbered(&name, n)))
+        .find(|p| !occupied(p))
+        .expect("a free number")
+}
+
+/// Gives a finished `part` its name (see [`final_path`]); the name, when it is not `output`.
+pub(crate) fn put(
+    part: &Path,
+    output: &Path,
+    conflict: Conflict,
+) -> std::io::Result<Option<PathBuf>> {
+    let to = final_path(output, conflict);
+    std::fs::rename(part, &to)?;
+    Ok((to != output).then_some(to))
+}
+
 /// `stem (n).ext`, still within the length limit.
 pub fn numbered(name: &str, n: u32) -> String {
     let lower = name.to_ascii_lowercase();

@@ -206,13 +206,14 @@ fn combine(parts: &[(Progress, Option<u64>)]) -> Progress {
 }
 
 /// Downloads every format to its path at the same time; the first error stops the others.
+/// Where the file went, for one alone whose name was taken meanwhile.
 async fn fetch(
     formats: &[DirectFormat],
     paths: &[PathBuf],
     opts: &Options,
     progress: &watch::Sender<Progress>,
     cancel: &CancellationToken,
-) -> Result<(), shardload_engine::Error> {
+) -> Result<Option<PathBuf>, shardload_engine::Error> {
     let shares = share(opts.connections, formats);
     let stop = cancel.child_token();
     let (senders, receivers): (Vec<_>, Vec<_>) = formats
@@ -232,6 +233,10 @@ async fn fetch(
             opts.page_checksum = None;
             opts.pieces = None;
             opts.learn = shardload_engine::Learning::default();
+            if formats.len() > 1 {
+                // Parts of the result: nobody else's.
+                opts.conflict = shardload_engine::Conflict::Overwrite;
+            }
             let req = Request {
                 url: f.url.clone(),
                 output: path.clone(),
@@ -250,13 +255,13 @@ async fn fetch(
                         p.size = Some(len);
                         p.received = len;
                     });
-                    return Ok(());
+                    return Ok(None);
                 }
                 let r = shardload_engine::download(&req, &opts, Some(tx), &stop).await;
                 if r.is_err() {
                     stop.cancel();
                 }
-                r.map(|_| ())
+                r.map(|done| done.moved_to)
             }
         },
     );
@@ -279,16 +284,17 @@ async fn fetch(
     };
     // A real failure rather than the cancel it caused in the others.
     let mut first_cancel = None;
+    let mut moved_to = None;
     for r in results {
         match r {
             Err(shardload_engine::Error::Cancelled) => first_cancel = Some(()),
             Err(e) => return Err(e),
-            Ok(()) => {}
+            Ok(to) => moved_to = to,
         }
     }
     match first_cancel {
         Some(()) => Err(shardload_engine::Error::Cancelled),
-        None => Ok(()),
+        None => Ok(moved_to),
     }
 }
 
@@ -419,7 +425,10 @@ pub async fn download_direct(
         }
         progress.send_modify(|p| p.phase = Phase::Downloading);
         match fetch(&formats, &paths, opts, progress, cancel).await {
-            Ok(()) => break,
+            Ok(moved_to) if paths.len() == 1 => {
+                return Direct::Done(moved_to.unwrap_or_else(|| paths.swap_remove(0)));
+            }
+            Ok(_) => break,
             Err(_) if cancel.is_cancelled() => return Direct::Cancelled,
             Err(e) if !tried_again => {
                 tracing::info!("engine download of a video page failed ({e}), asking again");
@@ -431,11 +440,8 @@ pub async fn download_direct(
             }
         }
     }
-    if paths.len() == 1 {
-        return Direct::Done(paths.swap_remove(0));
-    }
     let ffmpeg = tools.ffmpeg.as_deref().expect("checked above");
-    join(ffmpeg, &paths, output_stem, cancel).await
+    join(ffmpeg, &paths, output_stem, opts.conflict, cancel).await
 }
 
 /// Joins the downloaded parts into `<stem>.mp4`, removing them.
@@ -443,9 +449,11 @@ async fn join(
     ffmpeg: &Path,
     paths: &[PathBuf],
     output_stem: &Path,
+    conflict: shardload_engine::Conflict,
     cancel: &CancellationToken,
 ) -> Direct {
     let out = PathBuf::from(format!("{}.mp4", output_stem.display()));
+    let out = shardload_engine::final_path(&out, conflict);
     let joined = tokio::select! {
         r = merge(ffmpeg, paths, &out) => r,
         () = cancel.cancelled() => return Direct::Cancelled,

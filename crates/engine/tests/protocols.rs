@@ -78,6 +78,26 @@ async fn ftp_downloads_in_parts_and_logs_in() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ftp_keeps_a_file_at_the_name_by_the_end() {
+    let dir = workdir("ftp-taken");
+    let port = ftp::serve(served(&dir, MB, 43), false)
+        .await
+        .expect("serve");
+    let out = dir.join("f.bin");
+    std::fs::write(&out, b"mine").expect("write");
+    let o = Options {
+        conflict: shardload_engine::Conflict::Rename,
+        ..opts(4)
+    };
+    let url = format!("ftp://127.0.0.1:{port}/pub/file.bin");
+    let done = get(&request(url, &out), &o).await.expect("download");
+    let to = dir.join("f (1).bin");
+    assert_eq!(done.moved_to.as_ref(), Some(&to));
+    assert_verified(&to, 43, MB);
+    assert_eq!(std::fs::read(&out).expect("read"), b"mine");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ftp_resumes_where_it_stopped() {
     let dir = workdir("ftp-resume");
     let size = 16 * MB;

@@ -305,7 +305,7 @@ pub(crate) async fn download(
         .iter()
         .map(|p| p.written.load(Ordering::Relaxed) - p.start)
         .sum::<u64>();
-    finish(req, opts, progress, cancel, &part_path, &state_path).await?;
+    let moved_to = finish(req, opts, progress, cancel, &part_path, &state_path).await?;
     Ok(Outcome {
         size,
         resumed_from,
@@ -313,18 +313,20 @@ pub(crate) async fn download(
         checksum: opts.checksum.clone(),
         checksum_from: opts.checksum_from.clone(),
         structure: None,
+        moved_to,
     })
 }
 
-/// The checksum, if one is given, then the file under its name and marked.
-async fn finish(
+/// The checksum, if one is given, then the file under its name and marked; the name it got
+/// when not its own.
+pub(crate) async fn finish(
     req: &Request,
     opts: &Options,
     progress: Option<&watch::Sender<Progress>>,
     cancel: &CancellationToken,
     part: &Path,
     state: &Path,
-) -> Result<()> {
+) -> Result<Option<std::path::PathBuf>> {
     if let Some(want) = &opts.checksum {
         match crate::download::verify(part, want, opts.checksum_from.as_deref(), progress, cancel)
             .await
@@ -332,26 +334,29 @@ async fn finish(
             Err(Error::ChecksumMismatch {
                 expected, actual, ..
             }) => {
-                std::fs::rename(part, &req.output)?;
+                let moved_to =
+                    crate::place::put(part, &req.output, crate::place::Conflict::Rename)?;
                 std::fs::remove_file(state).ok();
                 return Err(Error::ChecksumMismatch {
                     expected,
                     actual,
                     origin: opts.checksum_from.clone(),
+                    moved_to,
                 });
             }
             other => other?,
         }
     }
-    std::fs::rename(part, &req.output)?;
+    let moved_to = crate::place::put(part, &req.output, opts.conflict)?;
     std::fs::remove_file(state).ok();
     if opts.mark_of_the_web {
-        crate::mark_of_the_web(&req.output, &req.url, &req.headers);
+        let file = moved_to.as_deref().unwrap_or(&req.output);
+        crate::mark_of_the_web(file, &req.url, &req.headers);
     }
     if let Some(p) = progress {
         p.send_modify(|p| p.phase = Phase::Done);
     }
-    Ok(())
+    Ok(moved_to)
 }
 
 /// `size` in up to `connections` (at most [`MAX_CONNECTIONS`]) parts of at least [`MIN_PART`];

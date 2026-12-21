@@ -96,6 +96,37 @@ async fn takes_the_best_variant_and_joins_its_segments() {
     );
 }
 
+/// A file that took the name meanwhile stays, for a stream and for a recording.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_at_the_name_by_the_end_is_kept() {
+    let base = start().await;
+    let dir = workdir("hls-taken");
+    let out = dir.join("show.ts");
+    std::fs::write(&out, b"mine").expect("write");
+    let o = Options {
+        conflict: shardload_engine::Conflict::Rename,
+        ..opts(4)
+    };
+    let url = format!("{base}/hls/v720.m3u8?segments=3&seed=36");
+    let done = get(&request(url, &out), &o).await.expect("download");
+    assert_eq!(done.moved_to, Some(dir.join("show (1).ts")));
+    let url =
+        format!("{base}/hls/v720.m3u8?live=1&seg_ms=200&window=5&end_after=4&seed=37&seg_size=16K");
+    let done = tokio::time::timeout(
+        LIMIT,
+        shardload_engine::record_hls(&record(url, &out), &o, None, &CancellationToken::new()),
+    )
+    .await
+    .expect("recording hung")
+    .expect("record");
+    assert_eq!(done.moved_to, Some(dir.join("show (2).ts")));
+    assert_eq!(std::fs::read(&out).expect("read"), b"mine");
+    assert_eq!(
+        verify_file(&dir.join("show (1).ts"), track_seed(36, "v720"), 3 * SEG).expect("verify"),
+        Verdict::Ok
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn decrypts_aes_128() {
     let base = start().await;

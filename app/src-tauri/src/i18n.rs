@@ -87,6 +87,9 @@ fn turkish(text: &str) -> Option<&'static str> {
         }
         // Why a rescued download starts over (see `shardload_manager::rescue`).
         "the server does not send parts of the file" => "sunucu dosyanın parçalarını göndermiyor",
+        "the server sent a web page instead of the file" => {
+            "sunucu dosyanın yerine bir web sayfası gönderdi"
+        }
         "the file on the server has another size now" => "sunucudaki dosyanın boyutu artık farklı",
         "the partial file is empty" => "kısmi dosya boş",
         "the server sends a different file now" => "sunucu artık başka bir dosya gönderiyor",

@@ -104,7 +104,7 @@ impl Job<'_> {
         let Steer { fatal, .. } = steer;
 
         if let Some(e) = fatal {
-            if !matches!(e, Error::FileChanged | Error::RangeIgnored) {
+            if !matches!(e, Error::FileChanged) {
                 self.checkpoint(&ctx, true).await.ok();
             }
             return Err(e);
@@ -194,10 +194,30 @@ impl Job<'_> {
                 table,
                 resumed,
             )))))
+        } else if self.page_instead(&remote) {
+            Err(Error::HtmlResponse)
+        } else if !remote.ranges
+            && remote.size.is_none_or(|s| s == state.size)
+            && state.validators.same_file(&remote.validators)
+        {
+            // The same file, whole: the caller decides whether to ask for the part again.
+            Err(Error::RangeIgnored)
         } else {
-            tracing::info!("remote file changed or lost range support; starting over");
+            tracing::info!("remote file changed; starting over");
             Ok(None)
         }
+    }
+
+    /// The server answered with a web page (a sign-in page, an expired link) where the
+    /// download is of something else: no reason to give up what is already here.
+    fn page_instead(&self, remote: &Remote) -> bool {
+        let name = self.state_path.file_stem().map(Path::new);
+        let is_page = name.and_then(Path::extension).is_some_and(|e| {
+            ["html", "htm", "xhtml"]
+                .iter()
+                .any(|page| e.eq_ignore_ascii_case(page))
+        });
+        remote.html && !is_page
     }
 
     /// The interrupted attempt used another URL: continue with this one if it serves the same
@@ -208,6 +228,9 @@ impl Job<'_> {
         let Some((remote, resp)) = self.probe_resume(start, None, state.size).await? else {
             return Ok(None);
         };
+        if self.page_instead(&remote) {
+            return Err(Error::HtmlResponse);
+        }
         let sample = crate::relink::read_sample(self.part, &state.segments)?;
         if !crate::relink::same_content(self.http, &remote, state.size, &sample, 1).await? {
             tracing::info!("the new link serves a different file; starting over");

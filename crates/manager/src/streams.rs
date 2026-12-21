@@ -257,6 +257,7 @@ impl Inner {
             checksum: None,
             checksum_from: None,
             structure: None,
+            moved_to: None,
         })
     }
 }
@@ -280,7 +281,7 @@ async fn save_subtitles(
                 playlist: sub.id.clone(),
             }
         };
-        let label = sub.language.clone().unwrap_or_else(|| (i + 1).to_string());
+        let label = subtitle_label(sub, i);
         let out = subtitle_path(video_path, &label, "vtt");
         match shardload_engine::download_subtitles(&source, &out, &task.headers, opts).await {
             Ok(_) => {

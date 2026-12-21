@@ -136,6 +136,7 @@ pub async fn download_dash(
                 let part_opts = Options {
                     mark_of_the_web: false,
                     find_checksum: false,
+                    conflict: crate::place::Conflict::Overwrite,
                     ..opts.clone()
                 };
                 crate::download::download(
@@ -177,7 +178,8 @@ pub async fn download_dash(
     )
     .await?;
     if opts.mark_of_the_web {
-        crate::mark_of_the_web(&req.output, &req.manifest, &req.headers);
+        let file = outcome.moved_to.as_deref().unwrap_or(&req.output);
+        crate::mark_of_the_web(file, &req.manifest, &req.headers);
     }
     Ok(outcome)
 }

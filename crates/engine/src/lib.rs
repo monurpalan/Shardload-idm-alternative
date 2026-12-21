@@ -53,7 +53,7 @@ pub use error::{Error, Result};
 pub use hls::{Clip, RecordRequest, StreamRequest, download_hls, record_hls};
 pub use limit::Limiter;
 pub use pieces::Pieces;
-pub use place::{Conflict, target, target_avoiding};
+pub use place::{Conflict, final_path, target, target_avoiding};
 pub use post::post_json;
 pub use relink::{Adopted, adopt_partial, patch_url};
 pub use remote::{Browser, basic_auth};

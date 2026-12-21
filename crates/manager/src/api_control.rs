@@ -11,6 +11,10 @@ impl Manager {
         lock(&self.inner.retries).remove(&id);
         lock(&self.inner.later).remove(&id);
         if matches!(task.status, Status::Paused | Status::Error) {
+            // Kept only to look at (its checksum was wrong): the new one takes its place.
+            if let (Some(ErrorKind::Checksum), Some(path)) = (task.error_kind, &task.path) {
+                std::fs::remove_file(path).ok();
+            }
             self.inner.set_status(id, Status::Queued, None).await?;
         }
         self.inner.fill().await
@@ -46,7 +50,7 @@ impl Manager {
             task
         };
         if delete_files && let Some(path) = &task.path {
-            delete_files_of(path);
+            delete_files_of(&task, path);
             // A torrent with several files, or files out of an archive: the folder chosen
             // for them on the first start.
             let folder = torrent::is_torrent(&task.url)
@@ -70,7 +74,7 @@ impl Manager {
             let (_, _no_start) = self.inner.stop_held(id, Stop::Remove).await;
             let task = self.get(id).await?;
             if let Some(path) = &task.path {
-                delete_files_of(path);
+                delete_files_of(&task, path);
                 // Files out of an archive: their folder, or they would count as done.
                 if task.stream.as_ref().is_some_and(|s| s.archive.is_some()) && path.is_dir() {
                     std::fs::remove_dir_all(path).ok();

@@ -3,6 +3,7 @@
 mod ask;
 mod connection;
 mod ctx;
+mod finish;
 mod health;
 mod job;
 mod steer;
@@ -10,6 +11,7 @@ mod steer;
 pub use ask::{Probe, fetch_bytes, fetch_text, probe};
 use connection::*;
 use ctx::*;
+use finish::*;
 pub use health::Health;
 use health::*;
 use job::*;
@@ -31,6 +33,7 @@ use crate::checksum::Checksum;
 use crate::error::{Error, Result};
 use crate::file::OutputFile;
 use crate::limit::Limiter;
+use crate::place::Conflict;
 use crate::remote::{Browser, Http, HttpConfig, Remote};
 use crate::segments::{SplitPolicy, Table};
 use crate::state::{State, sibling};
@@ -146,6 +149,10 @@ pub struct Options {
     /// requests over the same connection. For a server that serves larger requests slowly:
     /// YouTube's video servers send a request over 10 MiB at the speed of playback.
     pub max_request: Option<u64>,
+    /// What to do when a file is at [`Request::output`] once the download is finished: replace
+    /// it, or leave it and take a numbered name (see [`Outcome::moved_to`]). A file that fails
+    /// its checksum never replaces one.
+    pub conflict: Conflict,
     /// Tests only: every write to the file first waits this long, like a slow disk.
     #[doc(hidden)]
     pub slow_disk: Option<Duration>,
@@ -213,6 +220,7 @@ impl Default for Options {
             pieces: None,
             check_structure: true,
             max_request: None,
+            conflict: Conflict::Overwrite,
             slow_disk: None,
         }
     }
@@ -280,6 +288,9 @@ pub struct Outcome {
     pub checksum_from: Option<String>,
     /// Without a checksum: how its structure checked out, for a kind of file that has one.
     pub structure: Option<crate::structure::Checked>,
+    /// Where the file is when not at [`Request::output`]: another file took that name while it
+    /// was downloading (see [`Options::conflict`]).
+    pub moved_to: Option<PathBuf>,
 }
 
 /// Downloads `req.url` to `req.output`, resuming a previous attempt when possible.
@@ -301,30 +312,14 @@ pub async fn download(
     let part = sibling(&req.output, ".shardload-part");
     let state_path = sibling(&req.output, ".shardload-state");
     let mut force_single = false;
+    // What was on the disk when the server last answered a request for a part with the whole
+    // file (see `worth_asking_again`).
+    let mut kept = 0;
     // No checksum given: look for a published one meanwhile, once the server has said the
     // file is not small. Dropping the set (the download failed or was cancelled) stops the
     // search.
-    let (size_known, mut size_rx) = watch::channel(None::<Option<u64>>);
-    let mut discovery = JoinSet::new();
-    if opts.checksum.is_none() && opts.find_checksum {
-        let names: Vec<String> = crate::name::from_url(&req.url)
-            .into_iter()
-            .chain(
-                req.output
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned()),
-            )
-            .collect();
-        let search =
-            crate::discover::discover(http.clone(), http_config(&[], opts), req.url.clone(), names);
-        discovery.spawn(async move {
-            let size = (*size_rx.wait_for(Option::is_some).await.ok()?).flatten();
-            if size.is_some_and(|s| s < FIND_CHECKSUM_FROM) {
-                return None;
-            }
-            search.await
-        });
-    }
+    let (size_known, size_rx) = watch::channel(None::<Option<u64>>);
+    let mut discovery = look_for_checksum(req, opts, &http, size_rx);
     // With mirrors, the URL is just the first address: when it fails, the next one takes
     // its place (a partial file carries over once the new address serves the same bytes).
     let mut current = req.clone();
@@ -339,33 +334,15 @@ pub async fn download(
             size_known: &size_known,
         };
         match job.run(progress, cancel).await {
-            Ok((size, resumed_from)) => {
-                if let Some(pieces) = &opts.pieces {
-                    let urls: Vec<String> = std::iter::once(current.url.clone())
-                        .chain(current.mirrors.iter().cloned())
-                        .collect();
-                    crate::pieces::repair(&http, &urls, &part, size, pieces, progress, cancel)
-                        .await?;
-                }
-                let (checksum, checksum_from) = checksum(opts, &mut discovery, cancel).await?;
-                let structure = check_and_place(
-                    &job,
-                    &req.output,
-                    checksum.as_ref(),
-                    checksum_from.clone(),
-                    progress,
-                    cancel,
-                )
-                .await?;
+            Ok(got) => {
+                let done = job.complete(got, &mut discovery, progress, cancel).await?;
                 return Ok(Outcome {
-                    size,
-                    resumed_from,
                     elapsed: started.elapsed(),
-                    checksum,
-                    checksum_from,
-                    structure,
+                    ..done
                 });
             }
+            Err(Error::RangeIgnored)
+                if !force_single && worth_asking_again(&state_path, &mut kept) => {}
             Err(Error::RangeIgnored) if !force_single => {
                 opts.learn.note(|l| l.no_ranges = true);
                 tracing::warn!("server ignores range requests; restarting with one connection");
@@ -383,86 +360,6 @@ pub async fn download(
             }
             Err(e) => return Err(e),
         }
-    }
-}
-
-/// The checksum the finished file is checked against, and where it came from: the one given,
-/// else one the publisher posted (waiting for the search to end), else the page's.
-async fn checksum(
-    opts: &Options,
-    discovery: &mut JoinSet<Option<crate::discover::Found>>,
-    cancel: &CancellationToken,
-) -> Result<(Option<Checksum>, Option<String>)> {
-    Ok(match &opts.checksum {
-        Some(c) => (Some(c.clone()), opts.checksum_from.clone()),
-        None => {
-            let found = tokio::select! {
-                f = discovery.join_next() => f.and_then(Result::ok).flatten(),
-                () = cancel.cancelled() => return Err(Error::Cancelled),
-            };
-            match (found, &opts.page_checksum) {
-                (Some(f), _) => (Some(f.checksum), Some(f.from)),
-                (None, Some(page)) => (Some(page.clone()), Some(crate::FROM_PAGE.to_owned())),
-                (None, None) => (None, None),
-            }
-        }
-    })
-}
-
-/// Checks a finished part (by its checksum, or else by its structure when asked) and puts it
-/// in place; how its structure checked out.
-async fn check_and_place(
-    job: &Job<'_>,
-    output: &Path,
-    checksum: Option<&Checksum>,
-    checksum_from: Option<String>,
-    progress: Option<&watch::Sender<Progress>>,
-    cancel: &CancellationToken,
-) -> Result<Option<crate::structure::Checked>> {
-    let structure = match checksum {
-        None if job.opts.check_structure && job.opts.pieces.is_none() => {
-            let urls: Vec<String> = std::iter::once(job.req.url.clone())
-                .chain(job.req.mirrors.iter().cloned())
-                .collect();
-            crate::structure::repair(job.http, &urls, job.part, progress, cancel).await?
-        }
-        _ => None,
-    };
-    if let Some(want) = checksum {
-        match verify(job.part, want, checksum_from.as_deref(), progress, cancel).await {
-            // Interrupted: the complete part and its state stay, so the next
-            // attempt only verifies again.
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            // Keep the file for inspection; downloading again starts over.
-            Err(Error::ChecksumMismatch {
-                expected, actual, ..
-            }) => {
-                std::fs::rename(job.part, output)?;
-                std::fs::remove_file(job.state_path).ok();
-                mark(output, job.req, job.opts);
-                return Err(Error::ChecksumMismatch {
-                    expected,
-                    actual,
-                    origin: checksum_from,
-                });
-            }
-            other => other?,
-        }
-    }
-    std::fs::rename(job.part, output)?;
-    std::fs::remove_file(job.state_path).ok();
-    mark(output, job.req, job.opts);
-    if let Some(p) = progress {
-        p.send_modify(|p| p.phase = Phase::Done);
-    }
-    Ok(structure)
-}
-
-/// The Mark of the Web for a finished file, with the address it came from in the end (a
-/// mirror, when the download's own URL failed).
-fn mark(output: &Path, req: &Request, opts: &Options) {
-    if opts.mark_of_the_web {
-        crate::mark_of_the_web(output, &req.url, &req.headers);
     }
 }
 
